@@ -56,7 +56,7 @@
                 <div class="pub-form-group" style="margin-bottom:0;">
                     <label class="pub-label">No. WhatsApp <span style="color:var(--pub-danger);">*</span></label>
                     <input type="tel" id="no_telp_publik" class="pub-input"
-                           placeholder="Contoh: 08123456789">
+                           placeholder="Masukkan No. WhatsApp Anda">
                 </div>
             </div>
         </div>
@@ -273,14 +273,14 @@
         html += '<div class="pub-form-group">'
               + '<label class="pub-label">Nopol <span style="color:var(--pub-danger);">*</span></label>'
               + '<input type="text" id="pub-nopol-' + idx + '" class="pub-input"'
-              + ' placeholder="Contoh: B 1234 ABC">'
+              + ' placeholder="Masukkan Nopol">'
               + '</div>';
 
         // Tipe
         html += '<div class="pub-form-group">'
               + '<label class="pub-label">Tipe Kendaraan <span style="color:var(--pub-danger);">*</span></label>'
               + '<input type="text" id="pub-tipe-' + idx + '" class="pub-input"'
-              + ' placeholder="Contoh: Toyota Avanza">'
+              + ' placeholder="Masukkan Tipe Kendaraan">'
               + '</div>';
 
         // Jenis

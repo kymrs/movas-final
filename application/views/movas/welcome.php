@@ -173,6 +173,88 @@
             color: rgba(0,180,216,0.5);
         }
 
+        /* ── INPUT TOKEN ──────────────────────────────────────────── */
+        .token-box {
+            background: rgba(255,255,255,0.04);
+            border: 1px solid rgba(0,180,216,0.25);
+            border-radius: 12px;
+            padding: 18px 18px 14px;
+            margin-bottom: 24px;
+            text-align: left;
+        }
+
+        .token-title {
+            font-size: 14px;
+            font-weight: 700;
+            color: #ffffff;
+            margin-bottom: 4px;
+        }
+
+        .token-title i { color: #00b4d8; margin-right: 6px; }
+
+        .token-sub {
+            font-size: 12px;
+            color: rgba(255,255,255,0.55);
+            line-height: 1.5;
+            margin-bottom: 12px;
+        }
+
+        .token-row { display: flex; gap: 8px; }
+
+        .token-row input {
+            flex: 1;
+            min-width: 0;
+            background: rgba(10,22,40,0.75);
+            border: 1px solid rgba(0,180,216,0.35);
+            border-radius: 10px;
+            color: #ffffff;
+            font-size: 16px;              /* 16px: mencegah zoom otomatis di iPhone */
+            letter-spacing: 0.5px;
+            padding: 11px 14px;
+            outline: none;
+            transition: border-color 0.15s, box-shadow 0.15s;
+        }
+
+        .token-row input::placeholder { color: rgba(255,255,255,0.35); letter-spacing: 0; }
+
+        .token-row input:focus {
+            border-color: #00b4d8;
+            box-shadow: 0 0 0 3px rgba(0,180,216,0.18);
+        }
+
+        .token-row button {
+            flex-shrink: 0;
+            width: 48px;
+            border: none;
+            border-radius: 10px;
+            background: linear-gradient(135deg, #1a2d7c, #00b4d8);
+            color: #ffffff;
+            font-size: 15px;
+            cursor: pointer;
+            transition: opacity 0.2s, transform 0.2s;
+        }
+
+        .token-row button:hover:not(:disabled) { transform: translateY(-1px); }
+        .token-row button:disabled { opacity: 0.7; cursor: default; }
+
+        .token-error {
+            min-height: 18px;
+            margin-top: 8px;
+            font-size: 12px;
+            line-height: 1.5;
+            color: #ff8a80;
+        }
+
+        .token-box.shake { animation: token-shake 0.35s; }
+
+        @keyframes token-shake {
+            0%,100% { transform: translateX(0); }
+            20%     { transform: translateX(-6px); }
+            40%     { transform: translateX(6px); }
+            60%     { transform: translateX(-4px); }
+            80%     { transform: translateX(4px); }
+        }
+
         /* ── CUSTOM SCROLLBAR ─────────────────────────────────────── */
         ::-webkit-scrollbar {
             width: 5px;
@@ -249,6 +331,25 @@
                 </div>
             </div>
         </div>
+
+        <!-- ── Input Token ──────────────────────────────────────── -->
+        <form id="token-form" class="token-box" autocomplete="off" novalidate>
+            <div class="token-title"><i class="fas fa-key"></i> Punya token MOVAS?</div>
+            <div class="token-sub">
+                Masukkan token dari Mobile Auto Care untuk langsung membuka MOVAS Anda.
+            </div>
+            <div class="token-row">
+                <input type="text" id="token-input" name="token"
+                       placeholder="Tempel token atau link MOVAS Anda"
+                       maxlength="200"
+                       autocomplete="off" autocorrect="off" autocapitalize="off"
+                       spellcheck="false" aria-label="Token MOVAS">
+                <button type="submit" id="token-btn" aria-label="Buka MOVAS">
+                    <i class="fas fa-arrow-right"></i>
+                </button>
+            </div>
+            <div id="token-error" class="token-error" role="alert" aria-live="polite"></div>
+        </form>
 
         <!-- Info -->
         <div class="info-box">
@@ -372,6 +473,75 @@
 
     initParticles();
     animate();
+</script>
+<script>
+(function () {
+    var form  = document.getElementById('token-form');
+    var input = document.getElementById('token-input');
+    var btn   = document.getElementById('token-btn');
+    var err   = document.getElementById('token-error');
+    var sibuk = false;
+
+    function tampilError(pesan) {
+        err.textContent = pesan;
+        form.classList.remove('shake');
+        void form.offsetWidth;            // paksa animasi diulang
+        form.classList.add('shake');
+    }
+
+    function selesai() {
+        sibuk = false;
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-arrow-right"></i>';
+    }
+
+    form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (sibuk) return;
+
+        var nilai = input.value.trim();
+        err.textContent = '';
+
+        if (!nilai) {
+            tampilError('Masukkan token Anda terlebih dahulu.');
+            input.focus();
+            return;
+        }
+
+        sibuk = true;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+
+        var body = new URLSearchParams();
+        body.append('token', nilai);
+
+        fetch('<?= site_url("movas/cek_token") ?>', {
+            method     : 'POST',
+            headers    : { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body       : body.toString(),
+            credentials: 'same-origin'
+        })
+        .then(function (r) { return r.json(); })
+        .then(function (res) {
+            if (res.status && res.url) {
+                window.location.href = res.url;   // tombol tetap loading sampai pindah halaman
+                return;
+            }
+
+            var pesan = res.error || 'Terjadi kesalahan. Coba lagi.';
+            if (!res.limited && typeof res.sisa === 'number' && res.sisa <= 2) {
+                pesan += ' (Sisa percobaan: ' + res.sisa + ')';
+            }
+            tampilError(pesan);
+            selesai();
+            if (!res.limited) { input.focus(); input.select(); }
+        })
+        .catch(function () {
+            tampilError('Tidak dapat terhubung ke server. Periksa koneksi Anda lalu coba lagi.');
+            selesai();
+        });
+    });
+})();
 </script>
 </body>
 </html>

@@ -153,6 +153,101 @@ class Movas extends CI_Controller
     }
 
     // ══════════════════════════════════════════════════════════
+    // CEK TOKEN DARI HALAMAN WELCOME (POST /cek_token)
+    // ══════════════════════════════════════════════════════════
+    public function cek_token()
+    {
+        header('Content-Type: application/json; charset=utf-8');
+
+        if ($this->input->method() !== 'post') {
+            echo json_encode(['status' => FALSE, 'error' => 'Permintaan tidak valid.']);
+            return;
+        }
+
+        $batas  = 5;                       // maksimal percobaan salah
+        $menit  = 15;                      // dalam rentang waktu ini
+        $tabel  = 'mac_movas_token_attempt';
+        $ip     = $this->input->ip_address();
+        $limit  = $this->db->table_exists($tabel);
+
+        // ── Sudah kena batas? ──────────────────────────────────
+        $gagal = 0;
+        if ($limit) {
+            $mulai = date('Y-m-d H:i:s', time() - $menit * 60);
+            $gagal = $this->db->where('ip', $ip)
+                ->where('created_at >=', $mulai)
+                ->count_all_results($tabel);
+
+            if ($gagal >= $batas) {
+                echo json_encode([
+                    'status'  => FALSE,
+                    'limited' => TRUE,
+                    'error'   => 'Terlalu banyak percobaan. Silakan coba lagi dalam beberapa menit.',
+                ]);
+                return;
+            }
+        }
+
+        // ── Ambil token (boleh token polos atau link lengkap) ──
+        $token = $this->_ekstrak_token($this->input->post('token'));
+        if ($token === '') {
+            echo json_encode(['status' => FALSE, 'error' => 'Masukkan token Anda terlebih dahulu.']);
+            return;
+        }
+
+        $customer = (strlen($token) <= 64)
+            ? $this->M_movas->get_customer_by_token($token)
+            : null;
+
+        // ── Berhasil ───────────────────────────────────────────
+        if (!empty($customer)) {
+            if ($limit) $this->db->where('ip', $ip)->delete($tabel);   // reset hitungan
+
+            echo json_encode([
+                'status' => TRUE,
+                // pakai token dari database (huruf besar/kecil sesuai aslinya)
+                'url'    => site_url($customer['movas_token']),
+            ]);
+            return;
+        }
+
+        // ── Gagal: catat percobaan ─────────────────────────────
+        if ($limit) {
+            $this->db->insert($tabel, ['ip' => $ip, 'created_at' => date('Y-m-d H:i:s')]);
+            // bersihkan catatan lebih dari 1 hari
+            $this->db->where('created_at <', date('Y-m-d H:i:s', time() - 86400))->delete($tabel);
+        }
+
+        echo json_encode([
+            'status' => FALSE,
+            'error'  => 'Token tidak ditemukan atau tidak aktif. Silakan periksa kembali atau hubungi Mobile Auto Care.',
+            'sisa'   => max(0, $batas - ($gagal + 1)),
+        ]);
+    }
+
+    // ── EKSTRAK TOKEN (token polos ATAU link lengkap yang ditempel) ──
+    private function _ekstrak_token($input)
+    {
+        $input = trim((string) $input);
+        if ($input === '') return '';
+
+        // Tanpa garis miring → anggap token polos
+        if (strpos($input, '/') === false && strpos($input, '?') === false) return $input;
+
+        $abaikan = ['kendaraan', 'booking', 'profile', 'download', 'download_invoice',
+                    'localhost', 'movas', 'www'];
+
+        foreach (preg_split('/[\/?#]/', $input) as $seg) {
+            $seg = trim($seg);
+            if ($seg === '' || strpos($seg, '.') !== false || strpos($seg, ':') !== false) continue; // skema / host
+            if (in_array(strtolower($seg), $abaikan, true)) continue;
+            if (preg_match('/^[A-Za-z0-9]{8,32}$/', $seg)) return $seg;
+        }
+
+        return $input;
+    }
+
+    // ══════════════════════════════════════════════════════════
     // HALAMAN 2 — DETAIL KENDARAAN
     // URL: movas/{token}/kendaraan/{nopol}
     // ══════════════════════════════════════════════════════════
@@ -1162,6 +1257,86 @@ class Movas extends CI_Controller
         ]);
     }
 
+    // ── HELPER: ringkasan total biaya service customer (konteks MOVAS AI) ──
+    // Menjumlahkan SEMUA invoice approved & aktif milik customer, dari awal service,
+    // untuk seluruh kendaraan. Memakai sub_total (angka yang tampil di invoice MOVAS).
+    private function _ringkasan_biaya_ai($customer_id)
+    {
+        // GROUP BY invoice agar pembayaran (bisa lebih dari 1 baris) tidak menggandakan sub_total
+        $q = $this->db->select('i.id, i.nopol, i.sub_total, i.payment_status, i.awal_service, i.invoice_date, COALESCE(SUM(ip.nominal), 0) AS bayar', FALSE)
+            ->from('mac_invoice i')
+            ->join('mac_invoice_payment ip', 'ip.invoice_id = i.id', 'left')
+            ->where('i.customer_id', intval($customer_id))
+            ->where('i.app_status', 'approved')
+            ->where('i.is_active', 1)
+            ->group_by('i.id')
+            ->get();
+
+        if ($q === FALSE) {
+            return '';
+        }
+        $rows = $q->result_array();
+
+        $teks = "RINGKASAN BIAYA SERVICE (SELURUH KENDARAAN, DARI AWAL SERVICE):\n";
+        if (empty($rows)) {
+            return $teks . "- Belum ada riwayat service yang tercatat.\n\n";
+        }
+
+        $rp        = function ($angka) { return number_format((float) $angka, 0, ',', '.'); };
+        $total     = 0;
+        $belum     = 0;
+        $awal      = null;
+        $per_nopol = [];
+
+        foreach ($rows as $r) {
+            $sub   = (float) $r['sub_total'];
+            $bayar = (float) $r['bayar'];
+            // Invoice berstatus paid dianggap lunas; selain itu sisa = sub_total - pembayaran yang masuk
+            $sisa  = ($r['payment_status'] === 'paid') ? 0 : max(0, $sub - $bayar);
+
+            $total += $sub;
+            $belum += $sisa;
+
+            $tgl = !empty($r['awal_service']) ? $r['awal_service'] : $r['invoice_date'];
+            if ($awal === null || $tgl < $awal) {
+                $awal = $tgl;
+            }
+
+            $np = trim($r['nopol']);
+            if (!isset($per_nopol[$np])) {
+                $per_nopol[$np] = ['total' => 0, 'inv' => 0];
+            }
+            $per_nopol[$np]['total'] += $sub;
+            $per_nopol[$np]['inv']++;
+        }
+
+        // Kendaraan dengan biaya terbesar lebih dulu
+        uasort($per_nopol, function ($a, $b) { return $b['total'] <=> $a['total']; });
+
+        $teks .= "- Total biaya service: Rp " . $rp($total) . " (" . count($rows) . " invoice, "
+              . count($per_nopol) . " kendaraan, sejak " . $this->_tgl_indo($awal) . ")\n";
+        $teks .= "- Sudah dibayar: Rp " . $rp($total - $belum) . " | Belum dibayar: Rp " . $rp($belum) . "\n";
+        $teks .= "- Rincian per kendaraan:\n";
+
+        $maks = 40; // batasi panjang prompt untuk customer dengan banyak kendaraan
+        $i = 0; $lain_n = 0; $lain_total = 0; $lain_inv = 0;
+        foreach ($per_nopol as $np => $d) {
+            if ($i < $maks) {
+                $teks .= "  - {$np}: Rp " . $rp($d['total']) . " ({$d['inv']} invoice)\n";
+            } else {
+                $lain_n++;
+                $lain_total += $d['total'];
+                $lain_inv   += $d['inv'];
+            }
+            $i++;
+        }
+        if ($lain_n > 0) {
+            $teks .= "  - {$lain_n} kendaraan lainnya: Rp " . $rp($lain_total) . " ({$lain_inv} invoice)\n";
+        }
+
+        return $teks . "\n";
+    }
+
     // ── MOVAS AI CHAT ──────────────────────────────────────────
     public function ai_chat()
     {
@@ -1274,6 +1449,9 @@ class Movas extends CI_Controller
             }
         }
 
+        // ── Ringkasan total biaya service (seluruh kendaraan) ──────
+        $system_prompt .= "\n" . $this->_ringkasan_biaya_ai($this->customer_id);
+
         // ── Info booking aktif ─────────────────────────────────────
         // $system_prompt .= "\nBOOKING SERVICE AKTIF:\n";
         // if (!empty($booking_aktif)) {
@@ -1332,6 +1510,9 @@ class Movas extends CI_Controller
         $system_prompt .= "\nCATATAN: Kamu hanya diberikan data service terakhir per kendaraan untuk menjaga performa. ";
         $system_prompt .= "Jika customer tanya riwayat lengkap, sampaikan dengan ramah bahwa detail lengkap bisa dilihat langsung di halaman kendaraan MOVAS.\n\n";
 
+        $system_prompt .= "Khusus total biaya seluruh service, datanya LENGKAP di RINGKASAN BIAYA SERVICE di atas. ";
+        $system_prompt .= "Jawab langsung dari sana, tidak perlu mengarahkan customer ke halaman kendaraan.\n\n";
+
         $system_prompt .= "ATURAN:\n";
 
         // ── Gaya komunikasi ────────────────────────────────────────
@@ -1387,6 +1568,7 @@ class Movas extends CI_Controller
         // ── Data & informasi ───────────────────────────────────────
         $system_prompt .= "- Gunakan data kendaraan jika relevan, jawab dalam bahasa yang sama dengan pertanyaan\n";
         $system_prompt .= "- Boleh jawab soal biaya/invoice dari data yang ada, jangan karang data yang tidak ada\n";
+        $system_prompt .= "- Untuk pertanyaan total/seluruh biaya service, pakai angka di RINGKASAN BIAYA SERVICE apa adanya (sudah mencakup semua kendaraan), jangan dijumlah ulang. Untuk yang sudah dibayar atau masih kurang, pakai rincian Sudah dibayar / Belum dibayar\n";
         $system_prompt .= "- Jika data tidak tersedia, jujur bilang tidak ada\n";
 
         // ── Proaktif & batasan ─────────────────────────────────────

@@ -421,7 +421,7 @@ class M_movas extends CI_Model
     {
         $q = $this->db->select('
                 i.id, i.invoice_number, i.awal_service, i.lokasi_service,
-                i.km, i.sub_total, i.jenis_service,
+                i.km, i.sub_total, i.jenis_service, i.uraian,
                 cab.nama_cabang
             ', FALSE)
             ->from('mac_invoice i')
@@ -442,9 +442,24 @@ class M_movas extends CI_Model
                 ->where('invoice_id', $inv['id'])
                 ->where('is_active', 1)
                 ->get('mac_invoice_detail')->result_array();
+
+            // sembunyikan item bertotal 0 pada Body Repair
+            $inv['detail'] = $this->_filter_item_nol($inv['uraian'] ?? '', $inv['detail']);
         }
 
         return $invoices;
+    }
+
+    // ── SEMBUNYIKAN ITEM BERTOTAL 0 PADA INVOICE BODY REPAIR ──
+    private function _filter_item_nol($uraian_invoice, $details)
+    {
+        if (strtolower(trim((string) $uraian_invoice)) !== 'body repair') {
+            return $details;
+        }
+
+        return array_values(array_filter($details, function ($d) {
+            return (float) $d['total'] != 0;
+        }));
     }
 
     // ── PROFILE ────────────────────────────────────────────────
@@ -691,7 +706,7 @@ class M_movas extends CI_Model
             // ── Ambil riwayat invoice + detail ────────────────────
             $invoices = $this->db->select('
                     i.id, i.invoice_number, i.awal_service,
-                    i.km, i.sub_total, i.jenis_service
+                    i.km, i.sub_total, i.jenis_service, i.uraian
                 ', FALSE)
                 ->from('mac_invoice i')
                 ->where('i.customer_id', $customer_id)
@@ -706,6 +721,9 @@ class M_movas extends CI_Model
                     ->where('invoice_id', $inv['id'])
                     ->where('is_active', 1)
                     ->get('mac_invoice_detail')->result_array();
+
+                $details = $this->_filter_item_nol($inv['uraian'] ?? '', $details);
+
                 $uraian = [];
                 foreach ($details as $d) {
                     $uraian[] = $d['item'] . ' (' . $d['tipe_item'] . ')'
